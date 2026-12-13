@@ -2,83 +2,53 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0F1115"
-    android:padding="20dp">
+    android:background="#090D16"
+    android:fillViewport="true">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical">
+        android:orientation="vertical"
+        android:padding="18dp">
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="JARVIS"
+            android:text="MAY // AI HUD"
             android:textColor="#38BDF8"
-            android:textSize="28sp"
-            android:textStyle="bold" />
+            android:textSize="26sp"
+            android:textStyle="bold"
+            android:letterSpacing="0.08" />
 
         <TextView
             android:id="@+id/tvStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Ready. Grant Accessibility &amp; Overlay permissions below."
+            android:text="A11y: OFF | HUD: OFF | WhatsApp: OFF | Wake: OFF"
             android:textColor="#94A3B8"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
 
         <EditText
             android:id="@+id/etApiKey"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="#1E293B"
-            android:hint="Paste Gemini API Key"
+            android:layout_height="48dp"
+            android:layout_marginTop="14dp"
+            android:background="#131B2E"
+            android:hint="Paste Google AI Studio Gemini API Key"
             android:inputType="textPassword"
-            android:padding="12dp"
+            android:paddingHorizontal="12dp"
             android:textColor="#F8FAFC"
             android:textColorHint="#64748B" />
 
         <Button
             android:id="@+id/btnSaveKey"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="46dp"
             android:layout_marginTop="8dp"
-            android:text="Save API Key" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnAccessibility"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:text="Enable Accessibility" />
-
-            <Button
-                android:id="@+id/btnOverlay"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1"
-                android:text="Floating Bubble" />
-        </LinearLayout>
-
-        <EditText
-            android:id="@+id/etCommand"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:background="#1E293B"
-            android:hint="Type a command (e.g., Open YouTube, Turn on flashlight)"
-            android:padding="14dp"
-            android:textColor="#F8FAFC"
-            android:textColorHint="#64748B" />
+            android:backgroundTint="#0284C7"
+            android:text="Save API Key"
+            android:textColor="#FFFFFF" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -87,33 +57,103 @@
             android:orientation="horizontal">
 
             <Button
-                android:id="@+id/btnSend"
+                android:id="@+id/btnAccessibility"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="46dp"
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
-                android:text="Execute" />
+                android:backgroundTint="#1E293B"
+                android:text="1. Accessibility"
+                android:textColor="#38BDF8" />
+
+            <Button
+                android:id="@+id/btnNotifAccess"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="#1E293B"
+                android:text="2. WhatsApp Access"
+                android:textColor="#38BDF8" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnOverlay"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="#1E293B"
+                android:text="3. Launch May HUD"
+                android:textColor="#38BDF8" />
+
+            <Button
+                android:id="@+id/btnWakeToggle"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="#1E293B"
+                android:text="Hey May: OFF"
+                android:textColor="#34D399" />
+        </LinearLayout>
+
+        <EditText
+            android:id="@+id/etCommand"
+            android:layout_width="match_parent"
+            android:layout_height="76dp"
+            android:layout_marginTop="14dp"
+            android:background="#131B2E"
+            android:gravity="top|start"
+            android:hint="Ask May anything (e.g., Morning brief, Remember my plate is UGE 620E, Search YouTube for F1...)"
+            android:padding="12dp"
+            android:textColor="#F8FAFC"
+            android:textColorHint="#64748B" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnSend"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="#0284C7"
+                android:text="Execute"
+                android:textColor="#FFFFFF" />
 
             <Button
                 android:id="@+id/btnVoice"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="48dp"
                 android:layout_marginStart="6dp"
                 android:layout_weight="1"
-                android:text="Speak Command" />
+                android:backgroundTint="#0EA5E9"
+                android:text="Speak to May"
+                android:textColor="#FFFFFF" />
         </LinearLayout>
 
         <TextView
             android:id="@+id/tvLog"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:background="#1E293B"
-            android:minHeight="160dp"
-            android:padding="14dp"
-            android:text="Jarvis Console Log:\n"
-            android:textColor="#E2E8F0"
-            android:textSize="14sp" />
+            android:layout_marginTop="14dp"
+            android:background="#0F172A"
+            android:minHeight="180dp"
+            android:padding="12dp"
+            android:text="May Systems Online. Ready."
+            android:textColor="#CBD5E1"
+            android:textSize="13sp" />
 
     </LinearLayout>
 </ScrollView>
