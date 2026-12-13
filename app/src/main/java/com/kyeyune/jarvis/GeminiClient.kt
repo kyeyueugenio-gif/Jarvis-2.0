@@ -2,6 +2,7 @@ package com.kyeyune.jarvis
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -19,111 +20,115 @@ data class JarvisResponse(
 
 class GeminiClient(private val apiKey: String) {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+    companion object {
+        private val sharedClient = OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
 
-    // Active 2026 Gemini 3.x models (gemini-2.5-flash was retired Dec 1, 2026)
     private val modelEndpoints = listOf(
-        "gemini-3.8-flash",
-        "gemini-3.5-flash-lite"
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash"
     )
 
     private val systemPrompt = """
-        You are Jarvis, an Android device assistant. Analyze the user's command and the current screen text, then respond ONLY with a JSON object matching this exact schema:
+        You are Jarvis, a fast Android device assistant. Respond ONLY with valid JSON:
         {
-          "reply": "Short, crisp spoken response to the user",
-          "action": "ONE_OF: NONE, OPEN_APP, CALL, WHATSAPP, SMS, CLICK_TEXT, TYPE_TEXT, SCROLL_DOWN, SCROLL_UP, HOME, BACK, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, SCREENSHOT, FLASHLIGHT_ON, FLASHLIGHT_OFF, WIFI_SETTINGS, BLUETOOTH_SETTINGS, VOLUME_UP, VOLUME_DOWN",
-          "target": "App name, phone number, UI button text to click, or text to type (empty string if not needed)",
-          "extra": "Message body for WhatsApp/SMS (empty string if not needed)"
+          "reply": "Short spoken reply (1 sentence max)",
+          "action": "ONE_OF: NONE, OPEN_APP, CALL, WHATSAPP_SEND, WHATSAPP_REPLY, READ_WHATSAPP, SMS, CLICK_TEXT, TYPE_TEXT, SCROLL_DOWN, SCROLL_UP, HOME, BACK, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, SCREENSHOT, FLASHLIGHT_ON, FLASHLIGHT_OFF, WIFI_SETTINGS, BLUETOOTH_SETTINGS, VOLUME_UP, VOLUME_DOWN",
+          "target": "Contact name, phone number, app name, or UI text",
+          "extra": "Message body for WhatsApp/SMS"
         }
         Rules:
-        - Keep "reply" concise (1-2 sentences max) suitable for Text-to-Speech.
-        - If the user asks a general question or wants a summary of what's on screen, set "action" to "NONE" and answer in "reply".
-        - For "OPEN_APP", put the common app name in "target" (e.g., "YouTube", "WhatsApp", "Spotify", "Chrome").
-        - For "WHATSAPP" or "SMS", put phone number (with country code, e.g. +256...) in "target" and message in "extra".
+        - If the user says "reply to [name] saying [msg]" or "reply [msg]", use WHATSAPP_REPLY with target="[name]" (or empty for latest sender) and extra="[msg]".
+        - If the user says "send WhatsApp to [name/number] saying [msg]" or "message [name] on WhatsApp", use WHATSAPP_SEND with target="[name or number]" and extra="[msg]".
+        - If the user asks "any WhatsApp messages?" or "read my WhatsApp", use READ_WHATSAPP and summarize the Recent WhatsApp Messages in "reply".
+        - If the user says "call [name or number]", use CALL with target="[name or number]".
     """.trimIndent()
 
-    suspend fun processCommand(userCommand: String, screenContext: String): JarvisResponse =
-        withContext(Dispatchers.IO) {
-            val cleanKey = apiKey.trim()
-            if (cleanKey.isBlank()) {
-                return@withContext JarvisResponse(
-                    reply = "Please save your Gemini API key first.",
-                    action = "NONE",
-                    target = "",
-                    extra = ""
-                )
-            }
-
-            val combinedPrompt = "Current Screen Text:\n$screenContext\n\nUser Command:\n$userCommand"
-
-            val payload = JSONObject().apply {
-                put("systemInstruction", JSONObject().apply {
-                    put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
-                })
-                put("contents", JSONArray().put(JSONObject().apply {
-                    put("role", "user")
-                    put("parts", JSONArray().put(JSONObject().put("text", combinedPrompt)))
-                }))
-                put("generationConfig", JSONObject().apply {
-                    put("responseMimeType", "application/json")
-                    put("temperature", 0.2)
-                })
-            }
-
-            val requestBodyBytes = payload.toString()
-            var lastError = "Unknown API error"
-
-            for (model in modelEndpoints) {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
-                val request = Request.Builder()
-                    .url(url)
-                    .addHeader("x-goog-api-key", cleanKey)
-                    .addHeader("Content-Type", "application/json")
-                    .post(requestBodyBytes.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    .build()
-
-                try {
-                    client.newCall(request).execute().use { response ->
-                        val bodyStr = response.body?.string().orEmpty()
-                        if (response.isSuccessful) {
-                            val root = JSONObject(bodyStr)
-                            val rawJsonText = root
-                                .getJSONArray("candidates")
-                                .getJSONObject(0)
-                                .getJSONObject("content")
-                                .getJSONArray("parts")
-                                .getJSONObject(0)
-                                .getString("text")
-
-                            val parsed = JSONObject(rawJsonText)
-                            return@withContext JarvisResponse(
-                                reply = parsed.optString("reply", "Done."),
-                                action = parsed.optString("action", "NONE"),
-                                target = parsed.optString("target", ""),
-                                extra = parsed.optString("extra", "")
-                            )
-                        } else {
-                            val exactReason = try {
-                                JSONObject(bodyStr).getJSONObject("error").getString("message")
-                            } catch (e: Exception) {
-                                bodyStr.take(180)
-                            }
-                            lastError = "HTTP ${response.code} ($model): $exactReason"
-                        }
-                    }
-                } catch (e: Exception) {
-                    lastError = "Network error ($model): ${e.localizedMessage ?: "unable to reach Gemini"}"
-                }
-            }
-
-            JarvisResponse(
-                reply = lastError,
-                action = "NONE",
-                target = "",
-                extra = ""
-            )
+    suspend fun processCommand(
+        userCommand: String,
+        screenContext: String,
+        whatsappContext: String
+    ): JarvisResponse = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) {
+            return@withContext JarvisResponse("Save your Gemini API key first.", "NONE", "", "")
         }
+
+        val combinedPrompt = """
+            Recent WhatsApp Messages:
+            $whatsappContext
+            
+            Screen Text:
+            ${screenContext.take(600)}
+            
+            User Command:
+            $userCommand
+        """.trimIndent()
+
+        val payload = JSONObject().apply {
+            put("systemInstruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+            })
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().put(JSONObject().put("text", combinedPrompt)))
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("responseMimeType", "application/json")
+                put("temperature", 0.1)
+                put("maxOutputTokens", 180)
+            })
+        }
+
+        val bodyJson = payload.toString()
+        var lastError = "Unknown API error"
+
+        for (model in modelEndpoints) {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("x-goog-api-key", cleanKey)
+                .addHeader("Content-Type", "application/json")
+                .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            try {
+                sharedClient.newCall(request).execute().use { response ->
+                    val bodyStr = response.body?.string().orEmpty()
+                    if (response.isSuccessful) {
+                        val rawJsonText = JSONObject(bodyStr)
+                            .getJSONArray("candidates")
+                            .getJSONObject(0)
+                            .getJSONObject("content")
+                            .getJSONArray("parts")
+                            .getJSONObject(0)
+                            .getString("text")
+
+                        val parsed = JSONObject(rawJsonText)
+                        return@withContext JarvisResponse(
+                            reply = parsed.optString("reply", "Done."),
+                            action = parsed.optString("action", "NONE"),
+                            target = parsed.optString("target", ""),
+                            extra = parsed.optString("extra", "")
+                        )
+                    } else {
+                        val exactReason = try {
+                            JSONObject(bodyStr).getJSONObject("error").getString("message")
+                        } catch (e: Exception) {
+                            bodyStr.take(150)
+                        }
+                        lastError = "HTTP ${response.code} ($model): $exactReason"
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = "Network error ($model): ${e.localizedMessage ?: "timeout"}"
+            }
+        }
+
+        JarvisResponse(lastError, "NONE", "", "")
+    }
 }
