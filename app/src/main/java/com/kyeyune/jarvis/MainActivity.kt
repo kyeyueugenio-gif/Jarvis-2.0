@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognizerIntent
@@ -15,6 +16,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.kyeyune.jarvis.databinding.ActivityMainBinding
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -22,8 +24,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var executor: CommandExecutor
+    private lateinit var memory: MayMemoryStore
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var wakeEnabled = false
 
     private val prefs by lazy {
         getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE)
@@ -45,7 +49,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val spoken = matches?.firstOrNull().orEmpty()
             if (spoken.isNotBlank()) {
                 binding.etCommand.setText(spoken)
-                runJarvisCommand(spoken)
+                runMayCommand(spoken)
             }
         }
     }
@@ -56,6 +60,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setContentView(binding.root)
 
         executor = CommandExecutor(this)
+        memory = MayMemoryStore(this)
         tts = TextToSpeech(this, this)
 
         binding.etApiKey.setText(prefs.getString("gemini_api_key", ""))
@@ -63,69 +68,83 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.btnSaveKey.setOnClickListener {
             val key = binding.etApiKey.text.toString().trim()
             prefs.edit().putString("gemini_api_key", key).apply()
-            Toast.makeText(this, "API key saved", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "API key saved for May", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnAccessibility.setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
 
+        binding.btnNotifAccess.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+
         binding.btnOverlay.setOnClickListener {
             if (!Settings.canDrawOverlays(this)) {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-                startActivity(intent)
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             } else {
-                startService(Intent(this, FloatingOverlayService::class.java))
-                Toast.makeText(this, "Jarvis bubble active", Toast.LENGTH_SHORT).show()
+                startHudService(wakeMode = wakeEnabled)
+                Toast.makeText(this, "May HUD active", Toast.LENGTH_SHORT).show()
             }
+        }
+
+        binding.btnWakeToggle.setOnClickListener {
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Enable May HUD overlay first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                ensureAllPermissions()
+                return@setOnClickListener
+            }
+            wakeEnabled = !wakeEnabled
+            binding.btnWakeToggle.text = if (wakeEnabled) "Hey May: ON" else "Hey May: OFF"
+            startHudService(wakeMode = wakeEnabled)
+            updateStatusBanner()
         }
 
         binding.btnSend.setOnClickListener {
             val cmd = binding.etCommand.text.toString().trim()
-            if (cmd.isNotBlank()) {
-                runJarvisCommand(cmd)
-            }
+            if (cmd.isNotBlank()) runMayCommand(cmd)
         }
 
         binding.btnVoice.setOnClickListener {
-            ensurePermissionsAndListen()
-        }
-
-        if (intent?.getBooleanExtra("AUTO_LISTEN", false) == true) {
-            ensurePermissionsAndListen()
+            ensureAllPermissions()
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        if (intent.getBooleanExtra("AUTO_LISTEN", false)) {
-            ensurePermissionsAndListen()
+    private fun startHudService(wakeMode: Boolean) {
+        val intent = Intent(this, FloatingOverlayService::class.java).apply {
+            putExtra("WAKE_MODE", wakeMode)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
         }
     }
 
     override fun onResume() {
         super.onResume()
-        val a11yEnabled = AssistantAccessibilityService.instance != null
-        val overlayEnabled = Settings.canDrawOverlays(this)
-        val notifEnabled = JarvisNotificationService.instance != null
-        binding.tvStatus.text =
-            "A11y: ${if (a11yEnabled) "ON" else "OFF"} | Bubble: ${if (overlayEnabled) "ON" else "OFF"} | WhatsApp: ${if (notifEnabled) "ON" else "OFF"}"
+        updateStatusBanner()
     }
 
-    private fun ensurePermissionsAndListen() {
-        val needed = mutableListOf<String>()
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.RECORD_AUDIO)
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.CALL_PHONE)
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.READ_CONTACTS)
-        }
+    private fun updateStatusBanner() {
+        val a11y = AssistantAccessibilityService.instance != null
+        val hud = Settings.canDrawOverlays(this)
+        val wa = JarvisNotificationService.instance != null
+        binding.tvStatus.text =
+            "A11y: ${if (a11y) "ON" else "OFF"} | HUD: ${if (hud) "ON" else "OFF"} | WhatsApp: ${if (wa) "ON" else "OFF"} | Wake: ${if (wakeEnabled) "ON" else "OFF"}"
+    }
+
+    private fun ensureAllPermissions() {
+        val needed = listOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.READ_CALENDAR
+        ).filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+
         if (needed.isNotEmpty()) {
             permissionLauncher.launch(needed.toTypedArray())
         } else {
@@ -137,35 +156,61 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Listening...")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "May is listening...")
         }
         try {
             speechLauncher.launch(intent)
         } catch (e: Exception) {
-            Toast.makeText(this, "Speech recognizer unavailable on this device", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Speech recognizer unavailable", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun runJarvisCommand(command: String) {
+    private fun runMayCommand(command: String) {
         appendLog("You: $command")
         binding.etCommand.text.clear()
 
         val fastResult = executor.tryLocalFastPath(command)
         if (fastResult != null) {
-            appendLog("Jarvis [FAST]: $fastResult")
+            appendLog("May [FAST]: $fastResult")
             speak(fastResult)
             return
         }
 
         val apiKey = prefs.getString("gemini_api_key", "").orEmpty()
-        val screenText = AssistantAccessibilityService.instance?.dumpVisibleText() ?: "Accessibility off."
-        val whatsappText = JarvisNotificationService.getLatestSummary()
+        val gemini = GeminiClient(apiKey)
 
         lifecycleScope.launch {
-            val gemini = GeminiClient(apiKey)
-            val response = gemini.processCommand(command, screenText, whatsappText)
-            val outcome = executor.execute(response)
-            appendLog("Jarvis [${response.action}]: $outcome")
+            var screenshotB64: String? = null
+            var outcome = "Done."
+
+            for (step in 1..3) {
+                val screenText = AssistantAccessibilityService.instance?.dumpVisibleText() ?: ""
+                val whatsappText = JarvisNotificationService.getLatestSummary()
+                val memories = memory.getAllFacts()
+
+                val response = gemini.processCommand(
+                    userCommand = command,
+                    screenContext = screenText,
+                    whatsappContext = whatsappText,
+                    savedMemories = memories,
+                    screenshotBase64 = screenshotB64,
+                    stepNumber = step
+                )
+
+                if (response.action.equals("SEE_SCREEN", ignoreCase = true)) {
+                    screenshotB64 = AssistantAccessibilityService.instance?.captureScreenBase64()
+                    if (screenshotB64 == null) {
+                        outcome = "Enable Accessibility Service on Android 11+ to use Screen Vision."
+                        break
+                    }
+                    continue
+                }
+
+                outcome = executor.execute(response)
+                appendLog("May [${response.action}]: $outcome")
+                if (!response.continueLoop) break
+                delay(1200L)
+            }
             speak(outcome)
         }
     }
@@ -176,7 +221,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun speak(text: String) {
         if (ttsReady && text.isNotBlank()) {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_utterance")
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "may_utterance")
         }
     }
 
