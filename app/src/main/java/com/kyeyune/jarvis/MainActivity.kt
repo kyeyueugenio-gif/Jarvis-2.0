@@ -110,8 +110,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         super.onResume()
         val a11yEnabled = AssistantAccessibilityService.instance != null
         val overlayEnabled = Settings.canDrawOverlays(this)
+        val notifEnabled = JarvisNotificationService.instance != null
         binding.tvStatus.text =
-            "Accessibility: ${if (a11yEnabled) "ON" else "OFF"} | Overlay: ${if (overlayEnabled) "ON" else "OFF"}"
+            "A11y: ${if (a11yEnabled) "ON" else "OFF"} | Bubble: ${if (overlayEnabled) "ON" else "OFF"} | WhatsApp: ${if (notifEnabled) "ON" else "OFF"}"
     }
 
     private fun ensurePermissionsAndListen() {
@@ -121,6 +122,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
             needed.add(Manifest.permission.CALL_PHONE)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.READ_CONTACTS)
         }
         if (needed.isNotEmpty()) {
             permissionLauncher.launch(needed.toTypedArray())
@@ -143,16 +147,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun runJarvisCommand(command: String) {
-        val apiKey = prefs.getString("gemini_api_key", "").orEmpty()
-        val screenText = AssistantAccessibilityService.instance?.dumpVisibleText()
-            ?: "Accessibility service disabled."
-
         appendLog("You: $command")
         binding.etCommand.text.clear()
 
+        val fastResult = executor.tryLocalFastPath(command)
+        if (fastResult != null) {
+            appendLog("Jarvis [FAST]: $fastResult")
+            speak(fastResult)
+            return
+        }
+
+        val apiKey = prefs.getString("gemini_api_key", "").orEmpty()
+        val screenText = AssistantAccessibilityService.instance?.dumpVisibleText() ?: "Accessibility off."
+        val whatsappText = JarvisNotificationService.getLatestSummary()
+
         lifecycleScope.launch {
             val gemini = GeminiClient(apiKey)
-            val response = gemini.processCommand(command, screenText)
+            val response = gemini.processCommand(command, screenText, whatsappText)
             val outcome = executor.execute(response)
             appendLog("Jarvis [${response.action}]: $outcome")
             speak(outcome)
