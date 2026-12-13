@@ -18,10 +18,19 @@ data class JarvisActionResponse(
 
 class GeminiClient(private val apiKey: String) {
 
-    private val fallbackModels = listOf(
-        "gemini-3.8-flash",
-        "gemini-3.5-flash-lite"
-    )
+    private fun selectModelOrder(command: String): List<String> {
+        val needsWebSearch = listOf(
+            "score", "scores", "premier league", "match", "table", "standings",
+            "news", "weather", "price", "latest", "today", "who won", "fixture",
+            "fixtures", "when is", "search", "google", "what happened"
+        ).any { command.contains(it, ignoreCase = true) }
+
+        return if (needsWebSearch) {
+            listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")
+        } else {
+            listOf("gemini-3.5-flash-lite", "gemini-3.8-flash")
+        }
+    }
 
     suspend fun processCommand(
         userCommand: String,
@@ -39,38 +48,27 @@ class GeminiClient(private val apiKey: String) {
         }
 
         val systemPrompt = """
-You are MAY, a fast, sharp personal AI assistant running on Android.
-Respond ONLY with valid JSON matching this schema:
-{
-  "action": "NONE | OPEN_APP | CALL | WHATSAPP_SEND | WHATSAPP_REPLY | CLICK_TEXT | CLICK_POS | SCROLL_DOWN | SCROLL_UP | TYPE_TEXT | BACK | HOME | SET_ALARM | PLAY_MEDIA | SAVE_MEMORY | MORNING_BRIEF | SEE_SCREEN",
-  "target": "string",
-  "extra": "string",
-  "spokenReply": "concise natural spoken response under 30 words",
-  "continueLoop": false,
-  "expectFollowUp": false
-}
+You are MAY, a fast, ultra-responsive personal AI assistant on Android with live Google Search access.
+Return ONLY raw JSON (no markdown fences):
+{"action":"NONE|OPEN_APP|CALL|WHATSAPP_SEND|WHATSAPP_REPLY|CLICK_TEXT|CLICK_POS|SCROLL_DOWN|SCROLL_UP|TYPE_TEXT|BACK|HOME|SET_ALARM|PLAY_MEDIA|SAVE_MEMORY|MORNING_BRIEF|SEE_SCREEN","target":"","extra":"","spokenReply":"concise natural answer under 35 words","continueLoop":false,"expectFollowUp":false}
 
-STRICT BACKGROUND READING & VOICE RULES:
-- NEVER use OPEN_APP when the user asks to read, check, summarize, search, or update them on emails, Gmail, WhatsApp, messages, or any app notifications. Answer directly from Background App Notifications & Live Gmail Inbox using action="NONE".
-- ONLY use OPEN_APP when the user explicitly commands "open [app name]" or "launch [app name]".
-- The User Command may include "(Alternatives heard: ...)". Speech-to-text often mishears Ugandan names, places, or app names (e.g., "Cambodia" for "Kyambogo", "Boda work" for "Bodawerk", "supper" for "Sapa"). Always infer the intended word from context, contacts, and saved memories.
-- If the user says "when I say [X] I mean [Y]" or "remember [fact]", use action="SAVE_MEMORY" with target="[fact or pronunciation rule]" so you remember it permanently.
-- If the user says "reply to [name] saying [msg]", use WHATSAPP_REPLY with target="[name]" and extra="[msg]".
-- If the user asks "what am I looking at?" or "read my screen", and no screenshot is attached yet, set action="SEE_SCREEN" and continueLoop=true.
-- If you ask the user a follow-up question in spokenReply, set expectFollowUp=true.
+RULES:
+- Use Google Search grounding automatically for live scores, Premier League results, news, weather, or current facts, then summarize concisely in spokenReply with action="NONE".
+- NEVER use OPEN_APP when asked to check/read emails, notifications, or live web info. Only use OPEN_APP if the user explicitly says "open [app]".
+- Speech input may include "(Alternatives heard: ...)". Correct Ugandan names/places/apps from context (e.g., Kyambogo, Bodawerk, Sapa).
+- If user says "when I say X I mean Y" or "remember ...", use action="SAVE_MEMORY" and target="[fact]".
 
-Saved User Memories & Pronunciation Corrections:
+Saved Memories:
 $savedMemories
 
-Background App Notifications & Live Gmail Inbox:
-$whatsappContext
+Background Notifications & Gmail:
+${whatsappContext.take(1500)}
 
-Current Visible Screen Text (step $stepNumber):
-${screenContext.take(2500)}
+Screen Text (step $stepNumber):${screenContext.take(1200)}
         """.trimIndent()
 
         val userParts = JSONArray().apply {
-            put(JSONObject().put("text", "System Instructions:\n$systemPrompt\n\nUser Command: $userCommand"))
+            put(JSONObject().put("text", "$systemPrompt\n\nUser:$userCommand"))
             if (!screenshotBase64.isNullOrBlank()) {
                 put(
                     JSONObject().put(
@@ -83,47 +81,75 @@ ${screenContext.take(2500)}
             }
         }
 
-        val bodyJson = JSONObject().apply {
-            put("contents", JSONArray().put(JSONObject().put("parts", userParts)))
-            put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+        val toolsArray = JSONArray().apply {
+            put(JSONObject().put("google_search", JSONObject()))
         }
 
-        for (model in fallbackModels) {
+        val bodyJson = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().put("parts", userParts)))
+            put("tools", toolsArray)
+        }
+
+        for (model in selectModelOrder(userCommand)) {
             try {
                 val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     setRequestProperty("Content-Type", "application/json")
-                    connectTimeout = 12000
-                    readTimeout = 20000
+                    connectTimeout = 8000
+                    readTimeout = 15000
                     doOutput = true
                 }
                 conn.outputStream.use { it.write(bodyJson.toString().toByteArray()) }
 
                 if (conn.responseCode in 200..299) {
                     val raw = conn.inputStream.bufferedReader().readText()
-                    val text = JSONObject(raw)
+                    val parts = JSONObject(raw)
                         .getJSONArray("candidates")
                         .getJSONObject(0)
                         .getJSONObject("content")
                         .getJSONArray("parts")
-                        .getJSONObject(0)
-                        .getString("text")
 
-                    val parsed = JSONObject(text)
-                    return@withContext JarvisActionResponse(
-                        action = parsed.optString("action", "NONE"),
-                        target = parsed.optString("target", ""),
-                        extra = parsed.optString("extra", ""),
-                        spokenReply = parsed.optString("spokenReply", "Done."),
-                        continueLoop = parsed.optBoolean("continueLoop", false),
-                        expectFollowUp = parsed.optBoolean("expectFollowUp", false)
-                    )
+                    val combinedText = buildString {
+                        for (i in 0 until parts.length()) {
+                            val part = parts.getJSONObject(i)
+                            if (part.has("text")) append(part.getString("text"))
+                        }
+                    }.trim()
+
+                    return@withContext parseModelJson(combinedText)
                 }
             } catch (_: Exception) {
             }
         }
 
-        JarvisActionResponse("NONE", "", "", "I could not reach Gemini right now. Check your internet connection.")
+        JarvisActionResponse("NONE", "", "", "I couldn't reach the internet right now. Check your connection.")
+    }
+
+    private fun parseModelJson(rawText: String): JarvisActionResponse {
+        val cleaned = rawText
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val jsonStart = cleaned.indexOf('{')
+        val jsonEnd = cleaned.lastIndexOf('}')
+        if (jsonStart != -1 && jsonEnd > jsonStart) {
+            try {
+                val parsed = JSONObject(cleaned.substring(jsonStart, jsonEnd + 1))
+                return JarvisActionResponse(
+                    action = parsed.optString("action", "NONE"),
+                    target = parsed.optString("target", ""),
+                    extra = parsed.optString("extra", ""),
+                    spokenReply = parsed.optString("spokenReply", "Done."),
+                    continueLoop = parsed.optBoolean("continueLoop", false),
+                    expectFollowUp = parsed.optBoolean("expectFollowUp", false)
+                )
+            } catch (_: Exception) {
+            }
+        }
+        // Fallback if grounded response returned plain conversational text
+        val plainReply = cleaned.replace("\n", " ").take(240).ifBlank { "Done." }
+        return JarvisActionResponse("NONE", "", "", plainReply)
     }
 }
