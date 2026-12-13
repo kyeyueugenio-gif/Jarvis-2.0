@@ -26,7 +26,7 @@ class JarvisNotificationService : NotificationListenerService() {
 
         fun getLatestSummary(): String {
             if (recentMessages.isEmpty()) return "No unread WhatsApp messages."
-            return recentMessages.values.takeLast(5).joinToString("\n") {
+            return recentMessages.values.toList().takeLast(5).joinToString("\n") {
                 "- ${it.sender}: ${it.text}"
             }
         }
