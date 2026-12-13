@@ -322,5 +322,29 @@ class CommandExecutor(private val context: Context) {
     private fun adjustVolume(direction: Int) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+       suspend fun fetchGmailBackground(bridgeUrl: String, userCommand: String): String = withContext(Dispatchers.IO) {
+        try {
+            val cleanQuery = userCommand
+                .replace("hey may", "", ignoreCase = true)
+                .replace("check my emails", "is:unread", ignoreCase = true)
+                .replace("read my emails", "is:unread", ignoreCase = true)
+                .replace("unread emails", "is:unread", ignoreCase = true)
+                .replace("emails from", "from:", ignoreCase = true)
+                .replace("email from", "from:", ignoreCase = true)
+                .trim()
+                .ifBlank { "is:unread" }
+
+            val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
+            val sep = if (bridgeUrl.contains("?")) "&" else "?"
+            val fullUrl = "$bridgeUrl${sep}q=$encoded"
+            val conn = URL(fullUrl).openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 8000
+            conn.readTimeout = 10000
+            conn.inputStream.bufferedReader().readText().take(2000)
+        } catch (e: Exception) {
+            "Could not fetch live Gmail inbox: ${e.message}"
+        }
     }
+ }
 }
