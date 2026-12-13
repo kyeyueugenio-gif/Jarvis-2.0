@@ -2,11 +2,19 @@ package com.kyeyune.jarvis
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.util.Base64
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+import kotlin.coroutines.resume
 
 class AssistantAccessibilityService : AccessibilityService() {
 
@@ -14,6 +22,8 @@ class AssistantAccessibilityService : AccessibilityService() {
         var instance: AssistantAccessibilityService? = null
             private set
     }
+
+    private val screenshotExecutor = Executors.newSingleThreadExecutor()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -35,10 +45,51 @@ class AssistantAccessibilityService : AccessibilityService() {
     fun openNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
     fun openQuickSettings(): Boolean = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
 
-    fun takeScreenshot(): Boolean =
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+    fun takeScreenshotAction(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
         } else false
+
+    /** Captures current screen as a compressed Base64 JPEG for May's Screen Vision */
+    suspend fun captureScreenBase64(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return suspendCancellableCoroutine { cont ->
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                screenshotExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hwBuffer = screenshot.hardwareBuffer
+                            val colorSpace = screenshot.colorSpace
+                            val bmp = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
+                            val softBmp = bmp?.copy(Bitmap.Config.ARGB_8888, false)
+                            hwBuffer.close()
+                            if (softBmp != null) {
+                                val scaled = Bitmap.createScaledBitmap(
+                                    softBmp,
+                                    (softBmp.width * 0.5f).toInt(),
+                                    (softBmp.height * 0.5f).toInt(),
+                                    true
+                                )
+                                val baos = ByteArrayOutputStream()
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 70, baos)
+                                cont.resume(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
+                            } else {
+                                cont.resume(null)
+                            }
+                        } catch (e: Exception) {
+                            cont.resume(null)
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        cont.resume(null)
+                    }
+                }
+            )
+        }
+    }
 
     fun performSwipeGesture(scrollDown: Boolean): Boolean {
         val dm = resources.displayMetrics
@@ -55,9 +106,7 @@ class AssistantAccessibilityService : AccessibilityService() {
         return dispatchGesture(gesture, null, null)
     }
 
-    fun scrollScreen(forward: Boolean): Boolean {
-        return performSwipeGesture(scrollDown = forward)
-    }
+    fun scrollScreen(forward: Boolean): Boolean = performSwipeGesture(scrollDown = forward)
 
     fun clickNodeByText(targetText: String): Boolean {
         val root = rootInActiveWindow ?: return false
@@ -101,6 +150,27 @@ class AssistantAccessibilityService : AccessibilityService() {
         return chosen.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
+    /** Finds and clicks the first visible input/search box and types text into it */
+    fun findAndTypeText(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (focused != null) {
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        }
+
+        val allNodes = mutableListOf<AccessibilityNodeInfo>()
+        collectAllNodes(root, allNodes)
+        val editNode = allNodes.firstOrNull { it.isEditable } ?: return false
+        editNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
     private fun collectAllNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
         if (node == null) return
         out.add(node)
@@ -130,15 +200,6 @@ class AssistantAccessibilityService : AccessibilityService() {
             return dispatchGesture(gesture, null, null)
         }
         return false
-    }
-
-    fun typeTextIntoFocusedField(text: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        }
-        return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     fun dumpVisibleText(maxChars: Int = 900): String {
