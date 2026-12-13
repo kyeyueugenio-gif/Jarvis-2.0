@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -98,12 +99,26 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 ensureAllPermissions()
                 return@setOnClickListener
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                Toast.makeText(
+                    this,
+                    "Grant 'Display over other apps' for May's floating glass pill",
+                    Toast.LENGTH_LONG
+                ).show()
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+                return@setOnClickListener
+            }
             wakeEnabled = !wakeEnabled
             syncBackgroundService()
             updateStatusBanner()
             Toast.makeText(
                 this,
-                if (wakeEnabled) "Listening for 'Hey May' in background (No HUD)" else "Hey May wake mode OFF",
+                if (wakeEnabled) "May Live active (Liquid Glass pill appears when you speak)" else "May Live OFF",
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -148,15 +163,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun ensureAllPermissions() {
-        val needed = listOf(
+        val needed = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.READ_CALENDAR
-        ).filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
-
-        if (needed.isNotEmpty()) {
-            permissionLauncher.launch(needed.toTypedArray())
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val missing = needed.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            permissionLauncher.launch(missing.toTypedArray())
         }
     }
 
@@ -166,7 +186,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-UG")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "en-UG")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "May is listening...")
         }
         try {
@@ -198,15 +218,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
             val gmailSummary = if (
                 gmailBridgeUrl.isNotBlank() &&
-                (command.contains("email", true) || command.contains("gmail", true) ||
-                 command.contains("inbox", true) || command.contains("mail", true))
+                (primaryCommand.contains("email", true) || primaryCommand.contains("gmail", true) ||
+                 primaryCommand.contains("inbox", true) || primaryCommand.contains("mail", true))
             ) {
                 executor.fetchGmailBackground(gmailBridgeUrl, primaryCommand)
             } else {
                 ""
             }
 
-            for (step in 1..3) {
+            for (step in 1..2) {
                 val screenText = AssistantAccessibilityService.instance?.dumpVisibleText() ?: ""
                 val appUpdates = JarvisNotificationService.getLatestSummary()
                 val combinedBackgroundData = buildString {
@@ -239,7 +259,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 outcome = executor.execute(response)
                 appendLog("May [${response.action}]: $outcome")
                 if (!response.continueLoop) break
-                delay(1200L)
+                delay(800L)
             }
             speak(outcome)
         }
@@ -269,7 +289,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 tts?.voice = bestVoice
             }
             tts?.setPitch(1.04f)
-            tts?.setSpeechRate(1.05f)
+            tts?.setSpeechRate(1.08f)
             ttsReady = true
         }
     }
