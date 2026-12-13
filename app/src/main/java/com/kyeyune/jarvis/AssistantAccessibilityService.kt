@@ -11,10 +11,10 @@ import android.util.Base64
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 
 class AssistantAccessibilityService : AccessibilityService() {
 
@@ -23,62 +23,182 @@ class AssistantAccessibilityService : AccessibilityService() {
             private set
     }
 
-    private val screenshotExecutor = Executors.newSingleThreadExecutor()
-
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Passive listener; screen queries happen on demand
+    }
 
     override fun onInterrupt() {}
 
     override fun onDestroy() {
-        super.onDestroy()
         instance = null
+        super.onDestroy()
     }
 
-    fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
-    fun goBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
-    fun openRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
-    fun openNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
-    fun openQuickSettings(): Boolean = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+    fun dumpVisibleText(): String {
+        val root = rootInActiveWindow ?: return ""
+        val sb = StringBuilder()
+        collectText(root, sb, 0)
+        return sb.toString().trim()
+    }
 
-    fun takeScreenshotAction(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
-        } else false
+    private fun collectText(node: AccessibilityNodeInfo?, sb: StringBuilder, depth: Int) {
+        if (node == null || depth > 14) return
+        val text = node.text?.toString()?.trim().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        if (text.isNotBlank()) sb.appendLine(text)
+        else if (desc.isNotBlank()) sb.appendLine("[$desc]")
 
-    /** Captures current screen as a compressed Base64 JPEG for May's Screen Vision */
+        for (i in 0 until node.childCount) {
+            collectText(node.getChild(i), sb, depth + 1)
+        }
+    }
+
+    fun clickByText(query: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val target = findNodeByText(root, query.trim()) ?: return false
+        return clickNodeOrParent(target)
+    }
+
+    private fun findNodeByText(node: AccessibilityNodeInfo?, query: String): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val text = node.text?.toString().orEmpty()
+        val desc = node.contentDescription?.toString().orEmpty()
+        if (text.contains(query, ignoreCase = true) || desc.contains(query, ignoreCase = true)) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val found = findNodeByText(node.getChild(i), query)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    fun clickByPosition(positionHint: String): Boolean {
+        val metrics = resources.displayMetrics
+        val w = metrics.widthPixels.toFloat()
+        val h = metrics.heightPixels.toFloat()
+        val hint = positionHint.lowercase()
+
+        val coords = hint.split(",").mapNotNull { it.trim().toFloatOrNull() }
+        if (coords.size == 2) {
+            return tapScreen(coords[0], coords[1])
+        }
+
+        val x = when {
+            hint.contains("left") -> w * 0.25f
+            hint.contains("right") -> w * 0.75f
+            else -> w * 0.50f
+        }
+        val y = when {
+            hint.contains("top") -> h * 0.20f
+            hint.contains("bottom") -> h * 0.80f
+            else -> h * 0.50f
+        }
+        return tapScreen(x, y)
+    }
+
+    private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
+        var curr: AccessibilityNodeInfo? = node
+        while (curr != null) {
+            if (curr.isClickable && curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            curr = curr.parent
+        }
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        return if (!rect.isEmpty) {
+            tapScreen(rect.exactCenterX(), rect.exactCenterY())
+        } else {
+            false
+        }
+    }
+
+    fun typeIntoFocusedField(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: findFirstEditable(root)
+            ?: return false
+
+        focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun findFirstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isEditable) return node
+        for (i in 0 until node.childCount) {
+            val found = findFirstEditable(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    fun scrollDown(): Boolean {
+        val metrics = resources.displayMetrics
+        val x = metrics.widthPixels * 0.5f
+        return swipeScreen(x, metrics.heightPixels * 0.75f, x, metrics.heightPixels * 0.25f, 320L)
+    }
+
+    fun scrollUp(): Boolean {
+        val metrics = resources.displayMetrics
+        val x = metrics.widthPixels * 0.5f
+        return swipeScreen(x, metrics.heightPixels * 0.30f, x, metrics.heightPixels * 0.80f, 320L)
+    }
+
+    fun pressBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+
+    fun pressHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+
+    private fun tapScreen(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    private fun swipeScreen(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
+        val path = Path().apply {
+            moveTo(x1, y1)
+            lineTo(x2, y2)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGesture(gesture, null, null)
+    }
+
     suspend fun captureScreenBase64(): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        return suspendCancellableCoroutine { cont ->
+        return suspendCoroutine { cont ->
             takeScreenshot(
                 Display.DEFAULT_DISPLAY,
-                screenshotExecutor,
+                Executors.newSingleThreadExecutor(),
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
                         try {
-                            val hwBuffer = screenshot.hardwareBuffer
-                            val colorSpace = screenshot.colorSpace
-                            val bmp = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
-                            val softBmp = bmp?.copy(Bitmap.Config.ARGB_8888, false)
-                            hwBuffer.close()
-                            if (softBmp != null) {
-                                val scaled = Bitmap.createScaledBitmap(
-                                    softBmp,
-                                    (softBmp.width * 0.5f).toInt(),
-                                    (softBmp.height * 0.5f).toInt(),
-                                    true
-                                )
-                                val baos = ByteArrayOutputStream()
-                                scaled.compress(Bitmap.CompressFormat.JPEG, 70, baos)
-                                cont.resume(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
-                            } else {
+                            val hwBitmap = Bitmap.wrapHardwareBuffer(
+                                screenshot.hardwareBuffer,
+                                screenshot.colorSpace
+                            )
+                            val softBitmap = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                            screenshot.hardwareBuffer.close()
+                            if (softBitmap == null) {
                                 cont.resume(null)
+                                return
                             }
-                        } catch (e: Exception) {
+                            val stream = ByteArrayOutputStream()
+                            softBitmap.compress(Bitmap.CompressFormat.JPEG, 60, stream)
+                            softBitmap.recycle()
+                            cont.resume(Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP))
+                        } catch (_: Exception) {
                             cont.resume(null)
                         }
                     }
@@ -88,135 +208,6 @@ class AssistantAccessibilityService : AccessibilityService() {
                     }
                 }
             )
-        }
-    }
-
-    fun performSwipeGesture(scrollDown: Boolean): Boolean {
-        val dm = resources.displayMetrics
-        val centerX = dm.widthPixels / 2f
-        val startY = if (scrollDown) dm.heightPixels * 0.78f else dm.heightPixels * 0.25f
-        val endY = if (scrollDown) dm.heightPixels * 0.22f else dm.heightPixels * 0.78f
-
-        val path = Path().apply {
-            moveTo(centerX, startY)
-            lineTo(centerX, endY)
-        }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 280L)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return dispatchGesture(gesture, null, null)
-    }
-
-    fun scrollScreen(forward: Boolean): Boolean = performSwipeGesture(scrollDown = forward)
-
-    fun clickNodeByText(targetText: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val cleanTarget = targetText.trim()
-        if (cleanTarget.isBlank()) return false
-
-        val exactMatches = root.findAccessibilityNodeInfosByText(cleanTarget)
-        for (node in exactMatches) {
-            if (clickNodeOrParent(node)) return true
-        }
-
-        val keywords = cleanTarget.lowercase().split(" ").filter { it.length > 2 }
-        if (keywords.isNotEmpty()) {
-            val allNodes = mutableListOf<AccessibilityNodeInfo>()
-            collectAllNodes(root, allNodes)
-            val bestNode = allNodes.firstOrNull { node ->
-                val combined = "${node.text ?: ""} ${node.contentDescription ?: ""}".lowercase()
-                combined.isNotBlank() && keywords.all { combined.contains(it) }
-            } ?: allNodes.firstOrNull { node ->
-                val combined = "${node.text ?: ""} ${node.contentDescription ?: ""}".lowercase()
-                combined.isNotBlank() && keywords.any { combined.contains(it) }
-            }
-            if (bestNode != null && clickNodeOrParent(bestNode)) return true
-        }
-        return false
-    }
-
-    fun clickItemByPosition(oneBasedIndex: Int): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val allNodes = mutableListOf<AccessibilityNodeInfo>()
-        collectAllNodes(root, allNodes)
-
-        val candidates = allNodes.filter { node ->
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            val desc = "${node.text ?: ""} ${node.contentDescription ?: ""}".trim()
-            node.isClickable && rect.height() > 220 && rect.width() > 300 && desc.length > 10
-        }
-
-        val chosen = candidates.getOrNull((oneBasedIndex - 1).coerceAtLeast(0)) ?: return false
-        return chosen.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-    }
-
-    /** Finds and clicks the first visible input/search box and types text into it */
-    fun findAndTypeText(text: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        if (focused != null) {
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-            }
-            return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        }
-
-        val allNodes = mutableListOf<AccessibilityNodeInfo>()
-        collectAllNodes(root, allNodes)
-        val editNode = allNodes.firstOrNull { it.isEditable } ?: return false
-        editNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        }
-        return editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-    }
-
-    private fun collectAllNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
-        if (node == null) return
-        out.add(node)
-        for (i in 0 until node.childCount) {
-            collectAllNodes(node.getChild(i), out)
-        }
-    }
-
-    private fun clickNodeOrParent(node: AccessibilityNodeInfo?): Boolean {
-        var current = node
-        while (current != null) {
-            if (current.isClickable) {
-                return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            }
-            current = current.parent
-        }
-        val rect = Rect()
-        node?.getBoundsInScreen(rect)
-        if (!rect.isEmpty) {
-            val path = Path().apply {
-                moveTo(rect.exactCenterX(), rect.exactCenterY())
-                lineTo(rect.exactCenterX(), rect.exactCenterY() + 1f)
-            }
-            val gesture = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 50L, 60L))
-                .build()
-            return dispatchGesture(gesture, null, null)
-        }
-        return false
-    }
-
-    fun dumpVisibleText(maxChars: Int = 900): String {
-        val root = rootInActiveWindow ?: return "No active screen content."
-        val sb = StringBuilder()
-        collectText(root, sb, maxChars)
-        return sb.toString().ifBlank { "Screen has no readable text." }
-    }
-
-    private fun collectText(node: AccessibilityNodeInfo?, sb: StringBuilder, maxChars: Int) {
-        if (node == null || sb.length >= maxChars) return
-        val label = node.text ?: node.contentDescription
-        if (!label.isNullOrBlank()) {
-            sb.append(label.toString().trim()).append(" | ")
-        }
-        for (i in 0 until node.childCount) {
-            collectText(node.getChild(i), sb, maxChars)
         }
     }
 }
