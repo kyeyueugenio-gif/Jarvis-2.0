@@ -6,6 +6,9 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.PixelFormat
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -14,12 +17,18 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.View
+import android.view.WindowManager
+import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,13 +50,14 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
     private lateinit var executor: CommandExecutor
     private lateinit var memory: MayMemoryStore
     private lateinit var audioManager: AudioManager
+    private var windowManager: WindowManager? = null
+    private var glassView: View? = null
     private var focusRequest: AudioFocusRequest? = null
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
-    // Live session state machine
     private enum class VoiceState { IDLE, PASSIVE_WAKE, LIVE_LISTENING, PROCESSING, SPEAKING }
     private var state = VoiceState.IDLE
     private var liveSessionTurnsLeft = 0
@@ -71,10 +81,92 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
         super.onCreate()
         isRunning = true
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         executor = CommandExecutor(this)
         memory = MayMemoryStore(this)
         tts = TextToSpeech(this, this)
+        setupLiquidGlassPill()
         startForegroundNotification()
+    }
+
+    private fun setupLiquidGlassPill() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) return
+        try {
+            val view = LayoutInflater.from(this).inflate(R.layout.overlay_liquid_glass, null)
+            view.visibility = View.GONE
+            view.alpha = 0f
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                view.findViewById<View>(R.id.glassPillRoot)?.setRenderEffect(
+                    RenderEffect.createBlurEffect(18f, 18f, Shader.TileMode.CLAMP)
+                )
+                // Re-clear blur on root so text stays razor-sharp over frosted drawable
+                view.findViewById<View>(R.id.glassPillRoot)?.setRenderEffect(null)
+            }
+
+            view.findViewById<TextView>(R.id.tvGlassClose)?.setOnClickListener {
+                hideGlassPill()
+                if (isWakeActive) transitionTo(VoiceState.PASSIVE_WAKE)
+            }
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                else
+                    @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                y = 48
+            }
+
+            windowManager?.addView(view, params)
+            glassView = view
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun showGlassPill(statusLabel: String, youText: String, mayText: String? = null) {
+        mainHandler.post {
+            val view = glassView ?: return@post
+            view.findViewById<TextView>(R.id.tvGlassState)?.text = statusLabel
+            view.findViewById<TextView>(R.id.tvGlassYou)?.text = "You: $youText"
+            val tvMay = view.findViewById<TextView>(R.id.tvGlassMay)
+            if (!mayText.isNullOrBlank()) {
+                tvMay?.text = "May: $mayText"
+                tvMay?.visibility = View.VISIBLE
+            } else {
+                tvMay?.visibility = View.GONE
+            }
+
+            if (view.visibility != View.VISIBLE) {
+                view.visibility = View.VISIBLE
+                view.translationY = -30f
+                view.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(220L)
+                    .start()
+            }
+        }
+    }
+
+    private fun hideGlassPill() {
+        mainHandler.post {
+            val view = glassView ?: return@post
+            if (view.visibility == View.VISIBLE) {
+                view.animate()
+                    .alpha(0f)
+                    .translationY(-24f)
+                    .setDuration(200L)
+                    .withEndAction { view.visibility = View.GONE }
+                    .start()
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -105,6 +197,7 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
 
             when (newState) {
                 VoiceState.IDLE -> {
+                    hideGlassPill()
                     destroyRecognizer()
                     tts?.stop()
                     setRecognizerBeepMuted(false)
@@ -113,6 +206,7 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
                 VoiceState.PASSIVE_WAKE -> {
                     if (!isWakeActive) return@post
                     liveSessionTurnsLeft = 0
+                    hideGlassPill()
                     abandonLiveAudioFocus()
                     setRecognizerBeepMuted(true)
                     startRecognizer(isPassiveWake = true)
@@ -120,6 +214,7 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
                 VoiceState.LIVE_LISTENING -> {
                     requestLiveAudioFocus()
                     setRecognizerBeepMuted(true)
+                    showGlassPill("MAY • LISTENING", "Speak now...")
                     startRecognizer(isPassiveWake = false)
                 }
                 VoiceState.PROCESSING -> {
@@ -142,7 +237,6 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
             audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, direction, 0)
             beepMuted = mute
         } catch (_: Exception) {
-            // Ignore DND restrictions on devices with strict policy
         }
     }
 
@@ -193,9 +287,20 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
                             if (state == VoiceState.PASSIVE_WAKE) startRecognizer(true)
                         }, 350L)
                     } else if (state == VoiceState.LIVE_LISTENING) {
-                        // Silence timeout in Live mode -> smoothly drop back to passive wake
                         if (isWakeActive) transitionTo(VoiceState.PASSIVE_WAKE)
                         else transitionTo(VoiceState.IDLE)
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (!isPassiveWake) {
+                        val partial = partialResults
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                        if (!partial.isNullOrBlank()) {
+                            showGlassPill("MAY • LISTENING", partial)
+                        }
                     }
                 }
 
@@ -217,13 +322,13 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
                                 it.replace(wakeRegex, "").trim()
                             }.filter { it.isNotBlank() }
 
-                            liveSessionTurnsLeft = 3
+                            liveSessionTurnsLeft = 2
                             if (strippedList.isNotEmpty()) {
                                 val combined = formatHypotheses(strippedList)
                                 handleLiveCommand(combined)
                             } else {
-                                // User said just "Hey May" -> greet cleanly and enter Live listening
-                                speakAndContinue("Yes?", keepLiveOpen = true)
+                                showGlassPill("MAY • ACTIVE", "Hey May", "Yes?")
+                                speakAndContinue("Yes?", "Hey May", keepLiveOpen = true)
                             }
                         } else if (state == VoiceState.PASSIVE_WAKE && isWakeActive) {
                             mainHandler.postDelayed({
@@ -234,7 +339,7 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
                         val primary = hypotheses[0]
                         if (endSessionRegex.containsMatchIn(primary)) {
                             liveSessionTurnsLeft = 0
-                            speakAndContinue("Okay.", keepLiveOpen = false)
+                            speakAndContinue("Okay.", primary, keepLiveOpen = false)
                             return
                         }
                         val combined = formatHypotheses(hypotheses)
@@ -242,7 +347,6 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
                     }
                 }
 
-                override fun onPartialResults(partialResults: Bundle?) {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
         }
@@ -252,14 +356,14 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-UG")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "en-UG")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, !isPassiveWake)
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (isPassiveWake) 1200L else 2000L
+                if (isPassiveWake) 1100L else 1800L
             )
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (isPassiveWake) 1000L else 1600L
+                if (isPassiveWake) 900L else 1400L
             )
         }
         speechRecognizer?.startListening(intent)
@@ -276,11 +380,12 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
     private fun handleLiveCommand(command: String) {
         transitionTo(VoiceState.PROCESSING)
         val primaryCommand = command.substringBefore(" (Alternatives heard:").trim()
+        showGlassPill("MAY • THINKING...", primaryCommand)
 
         val fastResult = executor.tryLocalFastPath(primaryCommand)
         if (fastResult != null) {
             liveSessionTurnsLeft = (liveSessionTurnsLeft - 1).coerceAtLeast(0)
-            speakAndContinue(fastResult, keepLiveOpen = liveSessionTurnsLeft > 0)
+            speakAndContinue(fastResult, primaryCommand, keepLiveOpen = liveSessionTurnsLeft > 0)
             return
         }
 
@@ -304,13 +409,13 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
                 ""
             }
 
-            for (step in 1..3) {
+            for (step in 1..2) {
                 val screenText = AssistantAccessibilityService.instance?.dumpVisibleText() ?: ""
                 val appUpdates = JarvisNotificationService.getLatestSummary()
                 val combinedBackgroundData = buildString {
                     append(appUpdates)
                     if (gmailSummary.isNotBlank()) {
-                        append("\n\nLive Gmail Inbox Results:\n")
+                        append("\n\nLive Gmail Inbox:\n")
                         append(gmailSummary)
                     }
                 }
@@ -338,20 +443,18 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
                 modelWantsFollowUp = response.expectFollowUp
 
                 if (!response.continueLoop) break
-                delay(1000L)
+                delay(800L)
             }
 
-            liveSessionTurnsLeft = if (modelWantsFollowUp) {
-                2
-            } else {
-                (liveSessionTurnsLeft - 1).coerceAtLeast(0)
-            }
-            speakAndContinue(finalReply, keepLiveOpen = liveSessionTurnsLeft > 0)
+            liveSessionTurnsLeft = if (modelWantsFollowUp) 2 else (liveSessionTurnsLeft - 1).coerceAtLeast(0)
+            speakAndContinue(finalReply, primaryCommand, keepLiveOpen = liveSessionTurnsLeft > 0)
         }
     }
 
-    private fun speakAndContinue(text: String, keepLiveOpen: Boolean) {
+    private fun speakAndContinue(text: String, youSpoke: String, keepLiveOpen: Boolean) {
         transitionTo(VoiceState.SPEAKING)
+        showGlassPill("MAY • SPEAKING", youSpoke, text)
+
         if (ttsReady && text.isNotBlank()) {
             val utteranceId = if (keepLiveOpen) "may_live_turn" else "may_end_turn"
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
@@ -366,10 +469,10 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
             return
         }
         if (keepLiveOpen) {
-            // Stay in Gemini Live conversation mode without requiring "Hey May" again
             mainHandler.postDelayed({ transitionTo(VoiceState.LIVE_LISTENING) }, 250L)
         } else {
-            mainHandler.postDelayed({ transitionTo(VoiceState.PASSIVE_WAKE) }, 300L)
+            // Keep the liquid glass reply visible for 2.2s after speaking, then hide cleanly
+            mainHandler.postDelayed({ transitionTo(VoiceState.PASSIVE_WAKE) }, 2200L)
         }
     }
 
@@ -410,7 +513,7 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
                 tts?.voice = bestVoice
             }
             tts?.setPitch(1.04f)
-            tts?.setSpeechRate(1.06f)
+            tts?.setSpeechRate(1.08f)
 
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
@@ -429,6 +532,10 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         isRunning = false
         isWakeActive = false
+        try {
+            glassView?.let { windowManager?.removeView(it) }
+        } catch (_: Exception) {}
+        glassView = null
         transitionTo(VoiceState.IDLE)
         tts?.shutdown()
         serviceScope.cancel()
