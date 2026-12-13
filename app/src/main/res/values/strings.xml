@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Jarvis</string>
-    <string name="accessibility_service_label">Jarvis Device Assistant</string>
-    <string name="accessibility_service_description">Allows Jarvis to navigate screens, click buttons, and execute voice commands on your behalf.</string>
+    <string name="app_name">May</string>
+    <string name="accessibility_service_label">May Screen &amp; Gesture Assistant</string>
+    <string name="accessibility_service_description">Allows May to view screen content, scroll, tap buttons, and capture screenshots for voice commands.</string>
 </resources>
