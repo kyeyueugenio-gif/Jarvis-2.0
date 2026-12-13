@@ -14,7 +14,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="MAY // AI HUD"
+            android:text="MAY // AI ASSISTANT"
             android:textColor="#38BDF8"
             android:textSize="26sp"
             android:textStyle="bold"
@@ -25,7 +25,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="A11y: OFF | HUD: OFF | WhatsApp: OFF | Wake: OFF"
+            android:text="A11y: OFF | All-App Listener: OFF | Hey May: OFF"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -41,13 +41,25 @@
             android:textColor="#F8FAFC"
             android:textColorHint="#64748B" />
 
+        <EditText
+            android:id="@+id/etGmailBridgeUrl"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="8dp"
+            android:background="#131B2E"
+            android:hint="Optional: Google Apps Script Gmail URL (https://script.google.com/...)"
+            android:inputType="textUri"
+            android:paddingHorizontal="12dp"
+            android:textColor="#F8FAFC"
+            android:textColorHint="#64748B" />
+
         <Button
             android:id="@+id/btnSaveKey"
             android:layout_width="match_parent"
             android:layout_height="46dp"
             android:layout_marginTop="8dp"
             android:backgroundTint="#0284C7"
-            android:text="Save API Key"
+            android:text="Save Keys &amp; Config"
             android:textColor="#FFFFFF" />
 
         <LinearLayout
@@ -73,36 +85,19 @@
                 android:layout_marginStart="6dp"
                 android:layout_weight="1"
                 android:backgroundTint="#1E293B"
-                android:text="2. WhatsApp Access"
+                android:text="2. App Listener"
                 android:textColor="#38BDF8" />
         </LinearLayout>
 
-        <LinearLayout
+        <Button
+            android:id="@+id/btnWakeToggle"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="48dp"
             android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnOverlay"
-                android:layout_width="0dp"
-                android:layout_height="46dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:backgroundTint="#1E293B"
-                android:text="3. Launch May HUD"
-                android:textColor="#38BDF8" />
-
-            <Button
-                android:id="@+id/btnWakeToggle"
-                android:layout_width="0dp"
-                android:layout_height="46dp"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1"
-                android:backgroundTint="#1E293B"
-                android:text="Hey May: OFF"
-                android:textColor="#34D399" />
-        </LinearLayout>
+            android:backgroundTint="#065F46"
+            android:text="3. Hey May Background Wake: OFF"
+            android:textColor="#34D399"
+            android:textStyle="bold" />
 
         <EditText
             android:id="@+id/etCommand"
@@ -111,7 +106,7 @@
             android:layout_marginTop="14dp"
             android:background="#131B2E"
             android:gravity="top|start"
-            android:hint="Ask May anything (e.g., Morning brief, Remember my plate is UGE 620E, Search YouTube for F1...)"
+            android:hint="Ask May anything (e.g., Check my unread emails, What updates do I have?, Open YouTube...)"
             android:padding="12dp"
             android:textColor="#F8FAFC"
             android:textColorHint="#64748B" />
