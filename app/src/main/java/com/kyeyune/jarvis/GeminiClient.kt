@@ -24,6 +24,12 @@ class GeminiClient(private val apiKey: String) {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    // Active 2026 Gemini 3.x models (gemini-2.5-flash was retired Dec 1, 2026)
+    private val modelEndpoints = listOf(
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite"
+    )
+
     private val systemPrompt = """
         You are Jarvis, an Android device assistant. Analyze the user's command and the current screen text, then respond ONLY with a JSON object matching this exact schema:
         {
@@ -51,7 +57,6 @@ class GeminiClient(private val apiKey: String) {
                 )
             }
 
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
             val combinedPrompt = "Current Screen Text:\n$screenContext\n\nUser Command:\n$userCommand"
 
             val payload = JSONObject().apply {
@@ -68,54 +73,57 @@ class GeminiClient(private val apiKey: String) {
                 })
             }
 
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("x-goog-api-key", cleanKey)
-                .addHeader("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
+            val requestBodyBytes = payload.toString()
+            var lastError = "Unknown API error"
 
-            try {
-                client.newCall(request).execute().use { response ->
-                    val bodyStr = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        val exactReason = try {
-                            JSONObject(bodyStr).getJSONObject("error").getString("message")
-                        } catch (e: Exception) {
-                            bodyStr.take(180)
+            for (model in modelEndpoints) {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+                val request = Request.Builder()
+                    .url(url)
+                    .addHeader("x-goog-api-key", cleanKey)
+                    .addHeader("Content-Type", "application/json")
+                    .post(requestBodyBytes.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                try {
+                    client.newCall(request).execute().use { response ->
+                        val bodyStr = response.body?.string().orEmpty()
+                        if (response.isSuccessful) {
+                            val root = JSONObject(bodyStr)
+                            val rawJsonText = root
+                                .getJSONArray("candidates")
+                                .getJSONObject(0)
+                                .getJSONObject("content")
+                                .getJSONArray("parts")
+                                .getJSONObject(0)
+                                .getString("text")
+
+                            val parsed = JSONObject(rawJsonText)
+                            return@withContext JarvisResponse(
+                                reply = parsed.optString("reply", "Done."),
+                                action = parsed.optString("action", "NONE"),
+                                target = parsed.optString("target", ""),
+                                extra = parsed.optString("extra", "")
+                            )
+                        } else {
+                            val exactReason = try {
+                                JSONObject(bodyStr).getJSONObject("error").getString("message")
+                            } catch (e: Exception) {
+                                bodyStr.take(180)
+                            }
+                            lastError = "HTTP ${response.code} ($model): $exactReason"
                         }
-                        return@withContext JarvisResponse(
-                            reply = "HTTP ${response.code}: $exactReason",
-                            action = "NONE",
-                            target = "",
-                            extra = ""
-                        )
                     }
-
-                    val root = JSONObject(bodyStr)
-                    val rawJsonText = root
-                        .getJSONArray("candidates")
-                        .getJSONObject(0)
-                        .getJSONObject("content")
-                        .getJSONArray("parts")
-                        .getJSONObject(0)
-                        .getString("text")
-
-                    val parsed = JSONObject(rawJsonText)
-                    JarvisResponse(
-                        reply = parsed.optString("reply", "Done."),
-                        action = parsed.optString("action", "NONE"),
-                        target = parsed.optString("target", ""),
-                        extra = parsed.optString("extra", "")
-                    )
+                } catch (e: Exception) {
+                    lastError = "Network error ($model): ${e.localizedMessage ?: "unable to reach Gemini"}"
                 }
-            } catch (e: Exception) {
-                JarvisResponse(
-                    reply = "Network error: ${e.localizedMessage ?: "unable to reach Gemini"}",
-                    action = "NONE",
-                    target = "",
-                    extra = ""
-                )
             }
+
+            JarvisResponse(
+                reply = lastError,
+                action = "NONE",
+                target = "",
+                extra = ""
+            )
         }
 }
