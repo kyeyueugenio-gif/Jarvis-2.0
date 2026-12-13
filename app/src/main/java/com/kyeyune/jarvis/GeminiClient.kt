@@ -41,7 +41,8 @@ class GeminiClient(private val apiKey: String) {
 
     suspend fun processCommand(userCommand: String, screenContext: String): JarvisResponse =
         withContext(Dispatchers.IO) {
-            if (apiKey.isBlank()) {
+            val cleanKey = apiKey.trim()
+            if (cleanKey.isBlank()) {
                 return@withContext JarvisResponse(
                     reply = "Please save your Gemini API key first.",
                     action = "NONE",
@@ -50,8 +51,7 @@ class GeminiClient(private val apiKey: String) {
                 )
             }
 
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
-
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
             val combinedPrompt = "Current Screen Text:\n$screenContext\n\nUser Command:\n$userCommand"
 
             val payload = JSONObject().apply {
@@ -70,6 +70,8 @@ class GeminiClient(private val apiKey: String) {
 
             val request = Request.Builder()
                 .url(url)
+                .addHeader("x-goog-api-key", cleanKey)
+                .addHeader("Content-Type", "application/json")
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
 
@@ -77,8 +79,13 @@ class GeminiClient(private val apiKey: String) {
                 client.newCall(request).execute().use { response ->
                     val bodyStr = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
+                        val exactReason = try {
+                            JSONObject(bodyStr).getJSONObject("error").getString("message")
+                        } catch (e: Exception) {
+                            bodyStr.take(180)
+                        }
                         return@withContext JarvisResponse(
-                            reply = "API error ${response.code}. Check your API key or internet connection.",
+                            reply = "HTTP ${response.code}: $exactReason",
                             action = "NONE",
                             target = "",
                             extra = ""
