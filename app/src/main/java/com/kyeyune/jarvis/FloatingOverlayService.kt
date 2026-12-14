@@ -7,8 +7,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
-import android.graphics.RenderEffect
-import android.graphics.Shader
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -96,14 +94,6 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
             view.visibility = View.GONE
             view.alpha = 0f
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                view.findViewById<View>(R.id.glassPillRoot)?.setRenderEffect(
-                    RenderEffect.createBlurEffect(18f, 18f, Shader.TileMode.CLAMP)
-                )
-                // Re-clear blur on root so text stays razor-sharp over frosted drawable
-                view.findViewById<View>(R.id.glassPillRoot)?.setRenderEffect(null)
-            }
-
             view.findViewById<TextView>(R.id.tvGlassClose)?.setOnClickListener {
                 hideGlassPill()
                 if (isWakeActive) transitionTo(VoiceState.PASSIVE_WAKE)
@@ -170,11 +160,19 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "ACTION_STOP_ALL") {
-            isWakeActive = false
-            transitionTo(VoiceState.IDLE)
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            "ACTION_STOP_ALL" -> {
+                isWakeActive = false
+                transitionTo(VoiceState.IDLE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            "ACTION_TRIGGER_LISTEN" -> {
+                isWakeActive = true
+                liveSessionTurnsLeft = 2
+                transitionTo(VoiceState.LIVE_LISTENING)
+                return START_STICKY
+            }
         }
 
         if (intent?.hasExtra("WAKE_MODE") == true) {
@@ -208,11 +206,17 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
                     liveSessionTurnsLeft = 0
                     hideGlassPill()
                     abandonLiveAudioFocus()
-                    setRecognizerBeepMuted(true)
-                    startRecognizer(isPassiveWake = true)
+                    if (audioManager.isMusicActive) {
+                        destroyRecognizer()
+                        setRecognizerBeepMuted(false)
+                        scheduleMediaWatchdog()
+                    } else {
+                        setRecognizerBeepMuted(true)
+                        startRecognizer(isPassiveWake = true)
+                    }
                 }
                 VoiceState.LIVE_LISTENING -> {
-                    requestLiveAudioFocus()
+                    requestDuckingAudioFocus()
                     setRecognizerBeepMuted(true)
                     showGlassPill("MAY • LISTENING", "Speak now...")
                     startRecognizer(isPassiveWake = false)
@@ -229,6 +233,19 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun scheduleMediaWatchdog() {
+        mainHandler.postDelayed({
+            if (state == VoiceState.PASSIVE_WAKE && isWakeActive) {
+                if (audioManager.isMusicActive) {
+                    scheduleMediaWatchdog()
+                } else {
+                    setRecognizerBeepMuted(true)
+                    startRecognizer(isPassiveWake = true)
+                }
+            }
+        }, 2500L)
+    }
+
     private fun setRecognizerBeepMuted(mute: Boolean) {
         if (mute == beepMuted) return
         try {
@@ -240,14 +257,14 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun requestLiveAudioFocus() {
+    private fun requestDuckingAudioFocus() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (focusRequest == null) {
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ASSISTANT)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
-                focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                     .setAudioAttributes(attrs)
                     .build()
             }
@@ -271,6 +288,10 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
 
     private fun startRecognizer(isPassiveWake: Boolean) {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+        if (isPassiveWake && audioManager.isMusicActive) {
+            scheduleMediaWatchdog()
+            return
+        }
         destroyRecognizer()
 
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
@@ -285,7 +306,7 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
                     if (state == VoiceState.PASSIVE_WAKE && isWakeActive) {
                         mainHandler.postDelayed({
                             if (state == VoiceState.PASSIVE_WAKE) startRecognizer(true)
-                        }, 350L)
+                        }, 500L)
                     } else if (state == VoiceState.LIVE_LISTENING) {
                         if (isWakeActive) transitionTo(VoiceState.PASSIVE_WAKE)
                         else transitionTo(VoiceState.IDLE)
@@ -333,7 +354,7 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
                         } else if (state == VoiceState.PASSIVE_WAKE && isWakeActive) {
                             mainHandler.postDelayed({
                                 if (state == VoiceState.PASSIVE_WAKE) startRecognizer(true)
-                            }, 200L)
+                            }, 350L)
                         }
                     } else {
                         val primary = hypotheses[0]
@@ -359,11 +380,11 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, !isPassiveWake)
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (isPassiveWake) 1100L else 1800L
+                if (isPassiveWake) 1200L else 1800L
             )
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (isPassiveWake) 900L else 1400L
+                if (isPassiveWake) 1000L else 1400L
             )
         }
         speechRecognizer?.startListening(intent)
@@ -371,7 +392,7 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
 
     private fun formatHypotheses(list: List<String>): String {
         return if (list.size > 1) {
-            "${list[0]} (Alternatives heard: ${list.drop(1).joinToString(" | ")})"
+            "${list[0]} (Alternatives heard:${list.drop(1).joinToString(" | ")})"
         } else {
             list[0]
         }
@@ -471,7 +492,6 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
         if (keepLiveOpen) {
             mainHandler.postDelayed({ transitionTo(VoiceState.LIVE_LISTENING) }, 250L)
         } else {
-            // Keep the liquid glass reply visible for 2.2s after speaking, then hide cleanly
             mainHandler.postDelayed({ transitionTo(VoiceState.PASSIVE_WAKE) }, 2200L)
         }
     }
@@ -483,6 +503,13 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
         }
 
+        val askIntent = Intent(this, FloatingOverlayService::class.java).apply {
+            action = "ACTION_TRIGGER_LISTEN"
+        }
+        val askPending = PendingIntent.getService(
+            this, 1, askIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val stopIntent = Intent(this, FloatingOverlayService::class.java).apply {
             action = "ACTION_STOP_ALL"
         }
@@ -492,8 +519,9 @@ class FloatingOverlayService : Service(), TextToSpeech.OnInitListener {
 
         val notif = NotificationCompat.Builder(this, channelId)
             .setContentTitle("May Live Voice Active")
-            .setContentText("Say 'Hey May' anytime hands-free")
+            .setContentText("Say 'Hey May' or tap Ask May while playing media")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .addAction(android.R.drawable.ic_btn_speak_now, "Ask May", askPending)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop May", stopPending)
             .build()
         startForeground(101, notif)
