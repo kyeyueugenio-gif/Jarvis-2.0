@@ -22,7 +22,7 @@ data class MayCommandResponse(
 class GeminiClient(rawApiKey: String) {
 
     private val apiKey = rawApiKey.trim()
-    private val models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
+    private val models = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")
     private var lastApiError = ""
 
     suspend fun processCommand(
