@@ -1,10 +1,7 @@
 package com.kyeyune.jarvis
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
-import android.graphics.Path
-import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
@@ -12,9 +9,8 @@ import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.Executors
-import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class AssistantAccessibilityService : AccessibilityService() {
 
@@ -28,9 +24,7 @@ class AssistantAccessibilityService : AccessibilityService() {
         instance = this
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Passive listener; screen queries happen on demand
-    }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     override fun onInterrupt() {}
 
@@ -39,97 +33,82 @@ class AssistantAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    fun performHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+
+    fun performBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+
     fun dumpVisibleText(): String {
         val root = rootInActiveWindow ?: return ""
-        val sb = StringBuilder()
-        collectText(root, sb, 0)
-        return sb.toString().trim()
+        val lines = LinkedHashSet<String>()
+        collectTextNodes(root, lines)
+        return lines.take(80).joinToString("\n")
     }
 
-    private fun collectText(node: AccessibilityNodeInfo?, sb: StringBuilder, depth: Int) {
-        if (node == null || depth > 14) return
+    private fun collectTextNodes(node: AccessibilityNodeInfo?, out: MutableSet<String>) {
+        if (node == null) return
         val text = node.text?.toString()?.trim().orEmpty()
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
-        if (text.isNotBlank()) sb.appendLine(text)
-        else if (desc.isNotBlank()) sb.appendLine("[$desc]")
+        if (text.isNotBlank()) out.add(text)
+        if (desc.isNotBlank() && desc != text) out.add(desc)
 
         for (i in 0 until node.childCount) {
-            collectText(node.getChild(i), sb, depth + 1)
+            collectTextNodes(node.getChild(i), out)
         }
     }
 
-    fun clickByText(query: String): Boolean {
+    fun clickNodeByText(query: String): Boolean {
         val root = rootInActiveWindow ?: return false
-        val target = findNodeByText(root, query.trim()) ?: return false
-        return clickNodeOrParent(target)
+        val targetNode = findNodeMatching(root, query.trim().lowercase()) ?: return false
+
+        var current: AccessibilityNodeInfo? = targetNode
+        while (current != null) {
+            if (current.isClickable) {
+                return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            current = current.parent
+        }
+        return targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
-    private fun findNodeByText(node: AccessibilityNodeInfo?, query: String): AccessibilityNodeInfo? {
+    private fun findNodeMatching(node: AccessibilityNodeInfo?, query: String): AccessibilityNodeInfo? {
         if (node == null) return null
-        val text = node.text?.toString().orEmpty()
-        val desc = node.contentDescription?.toString().orEmpty()
-        if (text.contains(query, ignoreCase = true) || desc.contains(query, ignoreCase = true)) {
+        val text = node.text?.toString()?.lowercase().orEmpty()
+        val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+        if (text.contains(query) || desc.contains(query)) {
             return node
         }
         for (i in 0 until node.childCount) {
-            val found = findNodeByText(node.getChild(i), query)
+            val found = findNodeMatching(node.getChild(i), query)
             if (found != null) return found
         }
         return null
     }
 
-    fun clickByPosition(positionHint: String): Boolean {
-        val metrics = resources.displayMetrics
-        val w = metrics.widthPixels.toFloat()
-        val h = metrics.heightPixels.toFloat()
-        val hint = positionHint.lowercase()
-
-        val coords = hint.split(",").mapNotNull { it.trim().toFloatOrNull() }
-        if (coords.size == 2) {
-            return tapScreen(coords[0], coords[1])
-        }
-
-        val x = when {
-            hint.contains("left") -> w * 0.25f
-            hint.contains("right") -> w * 0.75f
-            else -> w * 0.50f
-        }
-        val y = when {
-            hint.contains("top") -> h * 0.20f
-            hint.contains("bottom") -> h * 0.80f
-            else -> h * 0.50f
-        }
-        return tapScreen(x, y)
-    }
-
-    private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
-        var curr: AccessibilityNodeInfo? = node
-        while (curr != null) {
-            if (curr.isClickable && curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                return true
-            }
-            curr = curr.parent
-        }
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        return if (!rect.isEmpty) {
-            tapScreen(rect.exactCenterX(), rect.exactCenterY())
-        } else {
-            false
-        }
-    }
-
-    fun typeIntoFocusedField(text: String): Boolean {
+    fun typeText(textToType: String, hintQuery: String = ""): Boolean {
         val root = rootInActiveWindow ?: return false
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: findFirstEditable(root)
-            ?: return false
+        val target = if (hintQuery.isNotBlank()) {
+            findEditableNode(root, hintQuery.trim().lowercase()) ?: findFirstEditable(root)
+        } else {
+            findFirstEditable(root)
+        } ?: return false
 
-        focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, textToType)
         }
-        return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun findEditableNode(node: AccessibilityNodeInfo?, query: String): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val text = node.text?.toString()?.lowercase().orEmpty()
+        val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+        if (node.isEditable && (text.contains(query) || desc.contains(query))) return node
+        for (i in 0 until node.childCount) {
+            val found = findEditableNode(node.getChild(i), query)
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun findFirstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
@@ -142,72 +121,64 @@ class AssistantAccessibilityService : AccessibilityService() {
         return null
     }
 
-    fun scrollDown(): Boolean {
-        val metrics = resources.displayMetrics
-        val x = metrics.widthPixels * 0.5f
-        return swipeScreen(x, metrics.heightPixels * 0.75f, x, metrics.heightPixels * 0.25f, 320L)
-    }
-
-    fun scrollUp(): Boolean {
-        val metrics = resources.displayMetrics
-        val x = metrics.widthPixels * 0.5f
-        return swipeScreen(x, metrics.heightPixels * 0.30f, x, metrics.heightPixels * 0.80f, 320L)
-    }
-
-    fun pressBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
-
-    fun pressHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
-
-    private fun tapScreen(x: Float, y: Float): Boolean {
-        val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return dispatchGesture(gesture, null, null)
-    }
-
-    private fun swipeScreen(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
-        val path = Path().apply {
-            moveTo(x1, y1)
-            lineTo(x2, y2)
+    fun scrollScreen(forward: Boolean): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val scrollable = findScrollableNode(root) ?: return false
+        val action = if (forward) {
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        } else {
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return dispatchGesture(gesture, null, null)
+        return scrollable.performAction(action)
     }
 
-    suspend fun captureScreenBase64(): String? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        return suspendCoroutine { cont ->
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                Executors.newSingleThreadExecutor(),
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        try {
-                            val hwBitmap = Bitmap.wrapHardwareBuffer(
-                                screenshot.hardwareBuffer,
-                                screenshot.colorSpace
-                            )
-                            val softBitmap = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
-                            screenshot.hardwareBuffer.close()
-                            if (softBitmap == null) {
-                                cont.resume(null)
-                                return
-                            }
-                            val stream = ByteArrayOutputStream()
-                            softBitmap.compress(Bitmap.CompressFormat.JPEG, 60, stream)
-                            softBitmap.recycle()
-                            cont.resume(Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP))
-                        } catch (_: Exception) {
-                            cont.resume(null)
-                        }
-                    }
+    private fun findScrollableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isScrollable) return node
+        for (i in 0 until node.childCount) {
+            val found = findScrollableNode(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
 
-                    override fun onFailure(errorCode: Int) {
-                        cont.resume(null)
+    fun captureScreenBase64(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        var encoded: String? = null
+        val latch = CountDownLatch(1)
+
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            mainExecutor,
+            object : TakeScreenshotCallback {
+                override fun onSuccess(screenshot: ScreenshotResult) {
+                    try {
+                        val hwBitmap = Bitmap.wrapHardwareBuffer(
+                            screenshot.hardwareBuffer,
+                            screenshot.colorSpace
+                        )
+                        val softBitmap = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                        screenshot.hardwareBuffer.close()
+                        if (softBitmap != null) {
+                            val out = ByteArrayOutputStream()
+                            softBitmap.compress(Bitmap.CompressFormat.JPEG, 60, out)
+                            encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                            softBitmap.recycle()
+                        }
+                        hwBitmap?.recycle()
+                    } catch (_: Exception) {
+                    } finally {
+                        latch.countDown()
                     }
                 }
-            )
-        }
+
+                override fun onFailure(errorCode: Int) {
+                    latch.countDown()
+                }
+            }
+        )
+
+        latch.await(3, TimeUnit.SECONDS)
+        return encoded
     }
 }
