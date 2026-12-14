@@ -4,176 +4,221 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class JarvisActionResponse(
+data class MayCommandResponse(
     val action: String,
-    val target: String,
-    val extra: String,
-    val spokenReply: String,
+    val target: String = "",
+    val text: String = "",
+    val reply: String = "Done.",
     val continueLoop: Boolean = false,
     val expectFollowUp: Boolean = false
 )
 
 class GeminiClient(private val apiKey: String) {
 
-    private fun needsWebSearch(command: String): Boolean {
-        return listOf(
-            "score", "scores", "premier league", "match", "table", "standings",
-            "news", "weather", "price", "latest", "today", "who won", "fixture",
-            "fixtures", "when is", "search", "google", "what happened", "current"
-        ).any { command.contains(it, ignoreCase = true) }
-    }
-
-    private fun selectModelOrder(webSearch: Boolean): List<String> {
-        return if (webSearch) {
-            listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite")
-        } else {
-            listOf("gemini-3.5-flash-lite", "gemini-3.8-flash")
-        }
-    }
+    private val models = listOf("gemini-2.5-flash", "gemini-2.0-flash")
 
     suspend fun processCommand(
         userCommand: String,
         screenContext: String,
         whatsappContext: String,
-        savedMemories: String = "",
+        savedMemories: String,
         screenshotBase64: String? = null,
         stepNumber: Int = 1
-    ): JarvisActionResponse = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isBlank()) {
-            return@withContext JarvisActionResponse(
-                "NONE", "", "",
-                "Your Gemini API key is empty. Paste it in May and tap Save."
+    ): MayCommandResponse = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) {
+            return@withContext MayCommandResponse(
+                action = "SPEAK",
+                reply = "Please add your Gemini API key in May settings first."
             )
         }
 
-        val webSearch = needsWebSearch(userCommand)
-
-        val systemPrompt = """
-You are MAY, a fast personal AI assistant on Android.
-Return ONLY raw JSON (no markdown fences):
-{"action":"NONE|OPEN_APP|CALL|WHATSAPP_SEND|WHATSAPP_REPLY|CLICK_TEXT|CLICK_POS|SCROLL_DOWN|SCROLL_UP|TYPE_TEXT|BACK|HOME|SET_ALARM|PLAY_MEDIA|SAVE_MEMORY|MORNING_BRIEF|SEE_SCREEN","target":"","extra":"","spokenReply":"concise natural answer under 35 words","continueLoop":false,"expectFollowUp":false}
-
-RULES:
-- For live scores, Premier League results, news, weather, or current facts, summarize concisely in spokenReply with action="NONE".
-- NEVER use OPEN_APP when asked to check/read emails, notifications, or live web info. Only use OPEN_APP if the user explicitly says "open [app]".
-- Speech input may include "(Alternatives heard: ...)". Correct Ugandan names/places/apps from context (e.g., Kyambogo, Bodawerk, Sapa).
-- If user says "when I say X I mean Y" or "remember ...", use action="SAVE_MEMORY" and target="[fact]".
-
-Saved Memories:
-$savedMemories
-
-Background Notifications & Gmail:
-${whatsappContext.take(1500)}
-
-Screen Text (step $stepNumber):${screenContext.take(1200)}
+        val systemInstruction = """
+            You are MAY, a fast, precise Android device-controlling assistant for Paul in Kampala, Uganda.
+            You MUST return ONLY a valid JSON object matching the schema.
+            
+            Available actions:
+            - "OPEN_APP": Open an app by name in `target` (e.g., "WhatsApp", "WhatsApp Business", "YouTube", "Google Chat", "Keep Notes", "Spotify", "Chrome").
+            - "CLICK_TEXT": Tap an on-screen button, contact, or item matching `target` from Screen Context.
+            - "TYPE_TEXT": Type `text` into the focused input field (or field matching `target`).
+            - "SCROLL": Scroll the current screen (`target` = "DOWN" or "UP").
+            - "BACK": Press Android Back.
+            - "HOME": Go to Android Home screen.
+            - "SAVE_MEMORY": Save an important fact, number, or note in `text` (e.g., insurance number, plate number) and confirm in `reply`.
+            - "WEB_SEARCH": Use ONLY when the user asks for live internet facts, football/Premier League scores, F1 schedules, weather, news, or real-time info not on screen. Put the clear search query in `target`.
+            - "SEE_SCREEN": Use ONLY if Screen Context is empty/unclear and you need a screenshot (`stepNumber` == 1).
+            - "SPEAK": Answer directly using Screen Context, Saved Memories, or Notifications without changing the screen.
+            
+            Rules:
+            1. Keep `reply` concise (1-2 short spoken sentences).
+            2. Set `continueLoop` = true ONLY when a multi-step UI flow requires another action after this one (max 2 steps).
+            3. Check Saved Memories first if the user asks for previously saved details.
         """.trimIndent()
 
-        val userParts = JSONArray().apply {
-            put(JSONObject().put("text", "$systemPrompt\n\nUser:$userCommand"))
+        val userPrompt = buildString {
+            append("User Command: $userCommand\n")
+            append("Step: $stepNumber\n")
+            if (savedMemories.isNotBlank()) append("\nSaved Memories:\n$savedMemories\n")
+            if (whatsappContext.isNotBlank()) append("\nRecent Notifications & Inbox:\n$whatsappContext\n")
+            if (screenContext.isNotBlank()) append("\nCurrent Screen UI Elements:\n$screenContext\n")
+        }
+
+        val partsArray = JSONArray().apply {
+            put(JSONObject().put("text", userPrompt))
             if (!screenshotBase64.isNullOrBlank()) {
                 put(
                     JSONObject().put(
-                        "inline_data",
+                        "inlineData",
                         JSONObject()
-                            .put("mime_type", "image/jpeg")
+                            .put("mimeType", "image/jpeg")
                             .put("data", screenshotBase64)
                     )
                 )
             }
         }
 
-        var lastErrorSummary = "No internet connection detected."
+        val schema = JSONObject()
+            .put("type", "OBJECT")
+            .put(
+                "properties",
+                JSONObject()
+                    .put("action", JSONObject().put("type", "STRING"))
+                    .put("target", JSONObject().put("type", "STRING"))
+                    .put("text", JSONObject().put("type", "STRING"))
+                    .put("reply", JSONObject().put("type", "STRING"))
+                    .put("continueLoop", JSONObject().put("type", "BOOLEAN"))
+                    .put("expectFollowUp", JSONObject().put("type", "BOOLEAN"))
+            )
+            .put("required", JSONArray().put("action").put("reply"))
 
-        // Try with Google Search tool first for web queries, then fallback without tools if needed
-        val searchModes = if (webSearch) listOf(true, false) else listOf(false)
+        val requestBody = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction))))
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", partsArray)))
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("temperature", 0.1)
+                    .put("responseMimeType", "application/json")
+                    .put("responseSchema", schema)
+            )
 
-        for (useSearchTool in searchModes) {
-            for (model in selectModelOrder(webSearch)) {
-                try {
-                    val bodyJson = JSONObject().apply {
-                        put("contents", JSONArray().put(JSONObject().put("parts", userParts)))
-                        if (useSearchTool) {
-                            put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
-                        }
-                    }
+        val rawJson = callGeminiEndpoint(requestBody)
+            ?: return@withContext MayCommandResponse(
+                action = "SPEAK",
+                reply = "I couldn't reach Gemini right now. Check your internet connection."
+            )
 
-                    val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$cleanKey")
-                    val conn = (url.openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        setRequestProperty("Content-Type", "application/json")
-                        connectTimeout = 10000
-                        readTimeout = 20000
-                        doOutput = true
-                    }
-                    conn.outputStream.use { it.write(bodyJson.toString().toByteArray(Charsets.UTF_8)) }
+        val parsed = parseCommandJson(rawJson)
 
-                    val code = conn.responseCode
-                    if (code in 200..299) {
-                        val raw = conn.inputStream.bufferedReader().readText()
-                        val parts = JSONObject(raw)
-                            .getJSONArray("candidates")
-                            .getJSONObject(0)
-                            .getJSONObject("content")
-                            .getJSONArray("parts")
-
-                        val combinedText = buildString {
-                            for (i in 0 until parts.length()) {
-                                val part = parts.getJSONObject(i)
-                                if (part.has("text")) append(part.getString("text"))
-                            }
-                        }.trim()
-
-                        return@withContext parseModelJson(combinedText)
-                    } else {
-                        val errBody = conn.errorStream?.bufferedReader()?.readText().orEmpty()
-                        val apiMsg = try {
-                            JSONObject(errBody).optJSONObject("error")?.optString("message").orEmpty()
-                        } catch (_: Exception) {
-                            ""
-                        }
-                        lastErrorSummary = when (code) {
-                            400 -> "API request error 400: ${apiMsg.take(80)}"
-                            401, 403 -> "Invalid or restricted Gemini API key ($code). Check Google AI Studio."
-                            429 -> "Gemini API rate limit reached (429). Wait a moment and retry."
-                            else -> "Gemini server error ($code):${apiMsg.take(60)}"
-                        }
-                    }
-                } catch (e: Exception) {
-                    lastErrorSummary = "Network error: ${e.javaClass.simpleName} -${e.message?.take(60)}"
-                }
-            }
+        if (parsed.action.equals("WEB_SEARCH", ignoreCase = true)) {
+            val searchQuery = parsed.target.ifBlank { userCommand }
+            val groundedAnswer = performGroundedWebSearch(searchQuery)
+            return@withContext MayCommandResponse(
+                action = "SPEAK",
+                reply = groundedAnswer,
+                continueLoop = false,
+                expectFollowUp = parsed.expectFollowUp
+            )
         }
 
-        JarvisActionResponse("NONE", "", "", lastErrorSummary)
+        return@withContext parsed
     }
 
-    private fun parseModelJson(rawText: String): JarvisActionResponse {
-        val cleaned = rawText
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
-        val jsonStart = cleaned.indexOf('{')
-        val jsonEnd = cleaned.lastIndexOf('}')
-        if (jsonStart != -1 && jsonEnd > jsonStart) {
-            try {
-                val parsed = JSONObject(cleaned.substring(jsonStart, jsonEnd + 1))
-                return JarvisActionResponse(
-                    action = parsed.optString("action", "NONE"),
-                    target = parsed.optString("target", ""),
-                    extra = parsed.optString("extra", ""),
-                    spokenReply = parsed.optString("spokenReply", "Done."),
-                    continueLoop = parsed.optBoolean("continueLoop", false),
-                    expectFollowUp = parsed.optBoolean("expectFollowUp", false)
+    private fun performGroundedWebSearch(query: String): String {
+        val searchBody = JSONObject()
+            .put(
+                "systemInstruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "text",
+                            "You are MAY, a helpful voice assistant in Kampala, Uganda (EAT timezone). " +
+                                "Use Google Search to give an accurate, up-to-date answer in 2 concise spoken sentences. Do not use markdown or bullet points."
+                        )
+                    )
                 )
+            )
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", query)))
+                )
+            )
+            .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+            .put("generationConfig", JSONObject().put("temperature", 0.2))
+
+        val result = callGeminiEndpoint(searchBody)
+        return if (!result.isNullOrBlank()) {
+            result.replace("*", "").replace("#", "").trim()
+        } else {
+            "I couldn't fetch live web results right now. Please check your mobile data or Wi-Fi."
+        }
+    }
+
+    private fun callGeminiEndpoint(payload: JSONObject): String? {
+        for (model in models) {
+            try {
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    connectTimeout = 12000
+                    readTimeout = 20000
+                    doOutput = true
+                }
+
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(payload.toString())
+                    writer.flush()
+                }
+
+                if (conn.responseCode in 200..299) {
+                    val responseStr = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                    val root = JSONObject(responseStr)
+                    val candidates = root.optJSONArray("candidates") ?: continue
+                    if (candidates.length() == 0) continue
+                    val parts = candidates.getJSONObject(0)
+                        .optJSONObject("content")
+                        ?.optJSONArray("parts") ?: continue
+
+                    val combinedText = buildString {
+                        for (i in 0 until parts.length()) {
+                            val t = parts.getJSONObject(i).optString("text", "")
+                            if (t.isNotBlank()) append(t)
+                        }
+                    }
+                    if (combinedText.isNotBlank()) return combinedText.trim()
+                }
             } catch (_: Exception) {
             }
         }
-        val plainReply = cleaned.replace("\n", " ").take(240).ifBlank { "Done." }
-        return JarvisActionResponse("NONE", "", "", plainReply)
+        return null
+    }
+
+    private fun parseCommandJson(raw: String): MayCommandResponse {
+        return try {
+            val cleaned = raw
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val obj = JSONObject(cleaned)
+            MayCommandResponse(
+                action = obj.optString("action", "SPEAK").uppercase(),
+                target = obj.optString("target", ""),
+                text = obj.optString("text", ""),
+                reply = obj.optString("reply", "Done."),
+                continueLoop = obj.optBoolean("continueLoop", false),
+                expectFollowUp = obj.optBoolean("expectFollowUp", false)
+            )
+        } catch (_: Exception) {
+            MayCommandResponse(action = "SPEAK", reply = raw.take(220))
+        }
     }
 }
