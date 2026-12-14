@@ -1,65 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="[http://schemas.android.com/apk/res/android](http://schemas.android.com/apk/res/android)">
 
-    <!-- Core Network, Voice, Overlay & Device Control Permissions -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-
-    <!-- Foreground Service Permissions (Android 9+ & Android 14+ Microphone Type) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-    <!-- Calls, Contacts, Calendar & Alarms -->
-    <uses-permission android:name="android.permission.CALL_PHONE" />
-    <uses-permission android:name="android.permission.READ_CONTACTS" />
-    <uses-permission android:name="android.permission.READ_CALENDAR" />
-    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
-
-    <!-- Required on Android 11+ so May can query and launch installed apps by name -->
-    <queries>
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
-        <package android:name="com.whatsapp" />
-    </queries>
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <application
         android:allowBackup="true"
-        android:icon="@android:drawable/ic_btn_speak_now"
+        android:icon="@mipmap/ic_launcher"
         android:label="May"
-        android:roundIcon="@android:drawable/ic_btn_speak_now"
         android:supportsRtl="true"
-        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+        android:theme="@style/Theme.Material3.DayNight.NoActionBar">
 
-        <!-- Main Setup & Control Activity -->
         <activity
             android:name=".MainActivity"
-            android:exported="true"
-            android:windowSoftInputMode="adjustResize">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
-        <!-- Background Live Voice & Liquid Glass Pill Foreground Service -->
         <service
             android:name=".FloatingOverlayService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
-        <!-- Screen Reading, Gestures & Vision Capture Accessibility Service -->
         <service
             android:name=".AssistantAccessibilityService"
-            android:enabled="true"
             android:exported="true"
-            android:label="May Screen &amp; Touch Control"
+            android:label="May Device Control"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -69,12 +45,10 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
-        <!-- All-App Background Notification Listener & Quick Reply Service -->
         <service
             android:name=".JarvisNotificationService"
-            android:enabled="true"
             android:exported="true"
-            android:label="May All-App Listener"
+            android:label="May Notification Reader"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
@@ -82,5 +56,4 @@
         </service>
 
     </application>
-
 </manifest>
