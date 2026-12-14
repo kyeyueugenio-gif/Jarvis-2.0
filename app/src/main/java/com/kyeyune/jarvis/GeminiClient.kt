@@ -19,9 +19,11 @@ data class MayCommandResponse(
     val expectFollowUp: Boolean = false
 )
 
-class GeminiClient(private val apiKey: String) {
+class GeminiClient(rawApiKey: String) {
 
-    private val models = listOf("gemini-2.5-flash", "gemini-2.0-flash")
+    private val apiKey = rawApiKey.trim()
+    private val models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
+    private var lastApiError = ""
 
     suspend fun processCommand(
         userCommand: String,
@@ -34,13 +36,13 @@ class GeminiClient(private val apiKey: String) {
         if (apiKey.isBlank()) {
             return@withContext MayCommandResponse(
                 action = "SPEAK",
-                reply = "Please add your Gemini API key in May settings first."
+                reply = "Your Gemini API key is empty. Open May and save your API key first."
             )
         }
 
         val systemInstruction = """
             You are MAY, a fast, precise Android device-controlling assistant for Paul in Kampala, Uganda.
-            You MUST return ONLY a valid JSON object matching the schema.
+            Return ONLY a valid JSON object with keys: "action", "target", "text", "reply", "continueLoop", "expectFollowUp".
             
             Available actions:
             - "OPEN_APP": Open an app by name in `target` (e.g., "WhatsApp", "WhatsApp Business", "YouTube", "Google Chat", "Keep Notes", "Spotify", "Chrome").
@@ -49,15 +51,14 @@ class GeminiClient(private val apiKey: String) {
             - "SCROLL": Scroll the current screen (`target` = "DOWN" or "UP").
             - "BACK": Press Android Back.
             - "HOME": Go to Android Home screen.
-            - "SAVE_MEMORY": Save an important fact, number, or note in `text` (e.g., insurance number, plate number) and confirm in `reply`.
+            - "SAVE_MEMORY": Save an important fact, number, or note in `text` and confirm in `reply`.
             - "WEB_SEARCH": Use ONLY when the user asks for live internet facts, football/Premier League scores, F1 schedules, weather, news, or real-time info not on screen. Put the clear search query in `target`.
             - "SEE_SCREEN": Use ONLY if Screen Context is empty/unclear and you need a screenshot (`stepNumber` == 1).
             - "SPEAK": Answer directly using Screen Context, Saved Memories, or Notifications without changing the screen.
             
             Rules:
             1. Keep `reply` concise (1-2 short spoken sentences).
-            2. Set `continueLoop` = true ONLY when a multi-step UI flow requires another action after this one (max 2 steps).
-            3. Check Saved Memories first if the user asks for previously saved details.
+            2. Set `continueLoop` = true ONLY when a multi-step UI flow requires another action after this one.
         """.trimIndent()
 
         val userPrompt = buildString {
@@ -82,20 +83,6 @@ class GeminiClient(private val apiKey: String) {
             }
         }
 
-        val schema = JSONObject()
-            .put("type", "OBJECT")
-            .put(
-                "properties",
-                JSONObject()
-                    .put("action", JSONObject().put("type", "STRING"))
-                    .put("target", JSONObject().put("type", "STRING"))
-                    .put("text", JSONObject().put("type", "STRING"))
-                    .put("reply", JSONObject().put("type", "STRING"))
-                    .put("continueLoop", JSONObject().put("type", "BOOLEAN"))
-                    .put("expectFollowUp", JSONObject().put("type", "BOOLEAN"))
-            )
-            .put("required", JSONArray().put("action").put("reply"))
-
         val requestBody = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction))))
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", partsArray)))
@@ -104,13 +91,12 @@ class GeminiClient(private val apiKey: String) {
                 JSONObject()
                     .put("temperature", 0.1)
                     .put("responseMimeType", "application/json")
-                    .put("responseSchema", schema)
             )
 
         val rawJson = callGeminiEndpoint(requestBody)
             ?: return@withContext MayCommandResponse(
                 action = "SPEAK",
-                reply = "I couldn't reach Gemini right now. Check your internet connection."
+                reply = "Gemini API error: ${lastApiError.ifBlank { "No response from server. Check data or proxy." }}"
             )
 
         val parsed = parseCommandJson(rawJson)
@@ -157,7 +143,7 @@ class GeminiClient(private val apiKey: String) {
         return if (!result.isNullOrBlank()) {
             result.replace("*", "").replace("#", "").trim()
         } else {
-            "I couldn't fetch live web results right now. Please check your mobile data or Wi-Fi."
+            "Web search failed: ${lastApiError.ifBlank { "Unable to reach Google Search." }}"
         }
     }
 
@@ -168,8 +154,8 @@ class GeminiClient(private val apiKey: String) {
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    connectTimeout = 12000
-                    readTimeout = 20000
+                    connectTimeout = 15000
+                    readTimeout = 25000
                     doOutput = true
                 }
 
@@ -178,7 +164,8 @@ class GeminiClient(private val apiKey: String) {
                     writer.flush()
                 }
 
-                if (conn.responseCode in 200..299) {
+                val code = conn.responseCode
+                if (code in 200..299) {
                     val responseStr = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                     val root = JSONObject(responseStr)
                     val candidates = root.optJSONArray("candidates") ?: continue
@@ -193,9 +180,25 @@ class GeminiClient(private val apiKey: String) {
                             if (t.isNotBlank()) append(t)
                         }
                     }
-                    if (combinedText.isNotBlank()) return combinedText.trim()
+                    if (combinedText.isNotBlank()) {
+                        lastApiError = ""
+                        return combinedText.trim()
+                    }
+                } else {
+                    val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    val apiMsg = try {
+                        JSONObject(errBody).optJSONObject("error")?.optString("message", "")
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    lastApiError = if (!apiMsg.isNullOrBlank()) {
+                        "HTTP $code -$apiMsg"
+                    } else {
+                        "HTTP $code on$model"
+                    }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                lastApiError = "${e.javaClass.simpleName}:${e.message ?: "network failure"}"
             }
         }
         return null
